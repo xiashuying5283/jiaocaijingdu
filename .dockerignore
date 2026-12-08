@@ -1,0 +1,14 @@
+node_modules
+.env
+**/.env*
+web-data
+output
+tmp
+tests
+desktop
+.git
+.idea
+tmp-*
+*.zip
+.ocr-venv
+.math-venv

@@ -1,0 +1,32 @@
+{
+  "name": "leanringguide",
+  "version": "1.6.5",
+  "description": "",
+  "scripts": {
+    "start": "node server.mjs",
+    "start:web": "node src/server/web-server.mjs",
+    "package:web": "node scripts/package-server.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "keywords": [],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xiashuying5283/jiaocaijingdu.git"
+  },
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@fontsource-variable/noto-sans-jp": "^5.3.1",
+    "@fontsource-variable/noto-sans-sc": "^5.3.1",
+    "@fontsource-variable/noto-serif-sc": "^5.3.1",
+    "dompurify": "^3.5.1",
+    "fflate": "^0.8.3",
+    "katex": "^0.19.1",
+    "marked": "^18.2.1",
+    "pdfjs-dist": "^6.5.438",
+    "playwright-core": "1.65.1",
+    "tesseract.js": "^7.0.0",
+    "undici": "7.30.2"
+  }
+}

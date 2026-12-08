@@ -1,0 +1,10 @@
+{$TEXTBOOK_DOMAIN} {
+  encode zstd gzip
+  request_body {
+    max_size 512MiB
+  }
+  reverse_proxy app:3000 {
+    flush_interval -1
+    header_up X-Real-IP {remote_host}
+  }
+}
