@@ -22,6 +22,8 @@ server.mjs      本地应用的兼容启动入口
 
 ## Ubuntu 网站部署
 
+服务器已运行 Nginx 或其他网站时，先按[已有 Nginx 部署说明](deploy/NGINX.md)接入，避免占用现有的 80/443 端口。
+
 服务器安装 Docker Engine 与 Compose 插件后：
 
 ```bash

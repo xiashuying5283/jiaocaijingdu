@@ -1,0 +1,16 @@
+# Temporary HTTP-only site for certificate issuance. No login page is served.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name books.example.com;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/letsencrypt;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+    location / {
+        add_header Retry-After 120 always;
+        return 503 "HTTPS setup pending.\n";
+    }
+}

@@ -1,0 +1,9 @@
+# Use with the root compose.yaml when Nginx already owns ports 80 and 443.
+# Keep the existing project directory/name so its named data volume is reused.
+services:
+  app:
+    ports:
+      - "127.0.0.1:3000:3000"
+  web:
+    profiles:
+      - standalone
