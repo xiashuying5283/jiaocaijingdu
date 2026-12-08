@@ -6,7 +6,7 @@
 
 ## 准备
 
-- Linux x86_64 / ARM64，已安装 Docker Engine 与 Docker Compose 插件。
+- Linux x86_64 / ARM64，已安装 Docker Engine 与 Docker Compose 插件（`docker compose`，V2 或更新版本）；不支持旧版 Python `docker-compose` 1.x。
 - 一个已解析到服务器的域名；开放 TCP 80、443（UDP 443 可选）。仅公开 Caddy，资料服务和资源协调器没有公网端口。
 - 可用的模型 API 密钥。默认 DeepSeek，密钥只填在服务器 `.env`，浏览器不会收到。
 
