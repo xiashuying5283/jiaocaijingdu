@@ -3,6 +3,8 @@ import {readFile,mkdir,writeFile,stat,readdir} from 'node:fs/promises';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {randomBytes,createHash} from 'node:crypto';
+import {gzipSync,constants} from 'node:zlib';
+import {acceptsGzip} from './http-json.mjs';
 import {WebAuth} from './web-auth.mjs';
 import {UserBackends} from './web-backends.mjs';
 import {createResourcePool} from './resource-gate.mjs';
@@ -15,7 +17,12 @@ const cookie=req=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).fin
 async function diskSize(directory){let bytes=0;try{for(const item of await readdir(directory,{withFileTypes:true})){const name=path.join(directory,item.name);if(item.isDirectory())bytes+=await diskSize(name);else if(item.isFile())bytes+=(await stat(name)).size;}}catch(e){if(e.code!=='ENOENT')throw e;}return bytes;}
 
 export async function startWebServer(env=process.env){
- const inlineHashes=[...(await readFile(clientPath('index.html'),'utf8')).matchAll(/<script>([\s\S]*?)<\/script>/g)].map(match=>"'sha256-"+createHash('sha256').update(match[1].replace(/\r\n?/g,'\n')).digest('base64')+"'").join(' ');
+ const index=await readFile(clientPath('index.html'),'utf8');
+ const inlineHashes=[...index.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(match=>"'sha256-"+createHash('sha256').update(match[1].replace(/\r\n?/g,'\n')).digest('base64')+"'").join(' ');
+ // The website uses device fonts. Keep the desktop document and PDF font
+ // bundles intact, without competing with private book downloads on startup.
+ const hostedPage=Buffer.from(index.replace(/<link rel="stylesheet" href="\/type\/(?:noto-sans-sc|noto-sans-jp|noto-serif-sc)\/index\.css">\s*/g,''));
+ const hostedPageGzip=gzipSync(hostedPage,{level:constants.Z_BEST_SPEED});
  const directory=path.resolve(env.TEXTBOOK_WEB_DATA||projectPath('web-data'));await mkdir(directory,{recursive:true,mode:0o700});
  const publicUrl=env.TEXTBOOK_PUBLIC_URL?new URL(env.TEXTBOOK_PUBLIC_URL):null;
  if(publicUrl&&(!['https:','http:'].includes(publicUrl.protocol)||publicUrl.pathname!=='/'||publicUrl.username||publicUrl.password))throw Error('TEXTBOOK_PUBLIC_URL 必须是网站根地址。');
@@ -75,6 +82,10 @@ export async function startWebServer(env=process.env){
     const file=req.url==='/login'||req.url==='/login.html'?'login.html':req.url.slice(1);res.writeHead(200,{'Content-Type':file.endsWith('.css')?'text/css; charset=utf-8':file.endsWith('.js')?'text/javascript; charset=utf-8':'text/html; charset=utf-8','Cache-Control':'no-store'}).end(await readFile(clientPath(file)));return;
    }
    if(!user){if(req.url==='/'&&req.method==='GET'){res.writeHead(302,{Location:'/login'}).end();return;}throw error('请先登录。',401);}
+   if(req.url==='/'&&req.method==='GET'){
+    const gzip=acceptsGzip(req.headers['accept-encoding']),page=gzip?hostedPageGzip:hostedPage;
+    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Vary':'Accept-Encoding','Content-Length':page.length,...(gzip&&{'Content-Encoding':'gzip'})}).end(page);return;
+   }
    if(req.url==='/auth/logout'&&req.method==='POST'){auth.logout(token);closeStreams(user.id);res.setHeader('Set-Cookie','textbook_web=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'+(secure?'; Secure':''));json(res,{ok:true});return;}
    if(req.url==='/auth/password'&&req.method==='POST'){await auth.change(user.id,await body(req),true);closeStreams(user.id);json(res,{ok:true});return;}
    if(req.url==='/auth/users'){

@@ -42,6 +42,10 @@ test('hosted login, private libraries, source streaming and managed AI survive i
   assert.equal((await request('/api/library?view=summary')).status,401);
   assert.equal((await request('/auth/register',{data:{username:'bad',password:'anything'}})).status,401);
   const admin=await login('testadmin','correct password 123');
+  const document=await request('/',{cookie:admin}),html=await document.text();assert.equal(document.status,200);
+  assert(!/href="\/type\/noto-/.test(html),'hosted shell must not fetch large CJK font bundles before a book');
+  assert(html.includes('href="/katex.css"'));assert(html.includes('href="/style.css"'));
+  assert.equal(running.backends.entries.size,0,'the website shell should not start a private book backend');
   assert.equal((await request('/auth/users',{cookie:admin,origin:'https://attacker.invalid',data:{username:'bad',password:'not acceptable'}})).status,403);
   for(const username of ['readerone','readertwo'])assert.equal((await request('/auth/users',{cookie:admin,data:{username,password:'reader password 123'}})).status,201);
   const first=await login('readerone','reader password 123'),second=await login('readertwo','reader password 123');

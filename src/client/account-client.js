@@ -18,6 +18,7 @@ export async function initialize(){
   await new Promise(resolve=>{const deleting=indexedDB.deleteDatabase('textbook-reader');deleting.onsuccess=deleting.onerror=deleting.onblocked=resolve;});
  }
  const stylesheet=node('link');stylesheet.rel='stylesheet';stylesheet.href='/account.css';document.head.append(stylesheet);
+ for(const [value,label]of [['sans','黑体 · 清晰'],['serif','宋体 · 书卷']]){const option=document.querySelector('#reading-font option[value="'+value+'"]');if(option)option.textContent=label;}
  const ai=document.querySelector('[data-settings="ai"] .settings-description');if(ai)ai.textContent='AI 由网站统一提供，无需填写密钥。';
  const storage=document.querySelector('[data-settings="storage"]');if(storage){storage.querySelector('h2').textContent='云端书库';storage.querySelector('.settings-description').textContent='资料与学习记录保存在你的独立云端书库。';for(const item of storage.querySelectorAll('.settings-data-note'))if(item.querySelector('h3')?.textContent==='数据如何保存')item.replaceChildren(node('h3','数据如何保存'),node('p','原文件、讲解和批注保存在服务器，与你的账号关联。生成内容时会把相关原文发送给网站配置的 AI 服务。'));}
  const about=document.querySelector('.settings-about small');if(about)about.textContent='版本 1.6.5 · 网页版';

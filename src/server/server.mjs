@@ -21,6 +21,7 @@ import {libraryIdentity,desktopAuthorized} from './desktop-control.mjs';
 import {createTrashService} from './trash-service.mjs';
 import {handleResearchRequest} from './research-api.mjs';
 import {projectPath} from './project-paths.mjs';
+import {sendJson,sendBookJson} from './http-json.mjs';
 
 const envPath = projectPath('.env');
 if (process.env.TEXTBOOK_WEB_USER!=='1'&&existsSync(envPath)) process.loadEnvFile(envPath);
@@ -38,7 +39,7 @@ const trashTimer=setInterval(()=>{void trash.sweep().catch(error=>console.error(
 const security=createLocalSecurity();
 const applicationVersion=JSON.parse(await readFile(projectPath('package.json'),'utf8')).version;
 async function bodyJson(request,limit=100*1024*1024){const chunks=[];let size=0;for await(const chunk of request){size+=chunk.length;if(size>limit)throw Error('数据过大。');chunks.push(chunk);}return JSON.parse(Buffer.concat(chunks).toString());}
-const json=(response,data,status=200)=>response.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}).end(JSON.stringify(data));
+const json=(response,data,status=200)=>sendJson(response.req,response,data,status);
 function taskSettings(input){const settings={};for(const field of ['profileId','provider','protocol','endpoint','model','reviewModel','reasoningEffort'])if(typeof input.settings?.[field]==='string')settings[field]=input.settings[field].slice(0,2000);return settings;}
 const storageStatus=()=>{const info=library.storageInfo();return {...info,...(storageBarrier&&info.progress?.status!=='running'&&{progress:{status:'running',phase:storageBarrier.kind==='cleanup'?'cleanup':'preparing'}}),busy:!!storageBarrier,error:storageLastError};};
 async function beginStorageChange(action,kind='move'){
@@ -206,7 +207,7 @@ const server=createServer(async (request, response) => {
       const input=await bodyJson(request,1000);if(!Number.isFinite(input.deletedAt)||input.deletedAt<=0)throw Error('回收站状态无效，请刷新后重试。');
       json(response,await trash.remove(decodeURIComponent(bookPath[1]),input.deletedAt));return;
     }
-    if(bookPath&&request.method==='GET'){json(response,await library.getBook(decodeURIComponent(bookPath[1])));return;}
+    if(bookPath&&request.method==='GET'){await sendBookJson(request,response,()=>library.getBook(decodeURIComponent(bookPath[1])));return;}
     if(request.url==='/api/library?view=summary'&&request.method==='GET'){
       const summaries=await library.listBookSummaries();json(response,{view:'summary',books:summaries.map(item=>item.book),stats:Object.fromEntries(summaries.map(item=>[item.book.id,item.stats])),directory:library.dataDirectory});return;
     }
@@ -219,7 +220,7 @@ const server=createServer(async (request, response) => {
       json(response,{ok:true});return;
     }
     if (request.url === '/api/library' && request.method === 'GET') {
-      response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify({ books: await library.listBooks(), directory: library.dataDirectory }));
+      json(response,{books:await library.listBooks(),directory:library.dataDirectory});
       return;
     }
     if (request.url === '/api/library' && request.method === 'PUT') {
@@ -231,14 +232,14 @@ const server=createServer(async (request, response) => {
         chunks.push(chunk);
       }
       await library.saveBook(JSON.parse(Buffer.concat(chunks).toString()));
-      response.writeHead(200, { 'Content-Type': 'application/json' }).end('{"ok":true}');
+      json(response,{ok:true});
       return;
     }
     if (request.url.startsWith('/api/source/') && ['GET', 'PUT'].includes(request.method)) {
       const id = decodeURIComponent(request.url.slice('/api/source/'.length));
       if (request.method === 'PUT') {
         await library.writeEncryptedStream('source',id,request,{maxBytes:(Number(process.env.TEXTBOOK_MAX_UPLOAD_MB)||512)*1024*1024});
-        response.writeHead(200).end('{"ok":true}');
+        json(response,{ok:true});
       } else {
         try {
           await library.withSourceFile(id,async filename=>{
@@ -259,7 +260,7 @@ const server=createServer(async (request, response) => {
       let result;activeAIRequests++;
       try{result=await generate(Readable.from([Buffer.from(JSON.stringify(resolved))]),response);}finally{activeAIRequests--;}
       if(response.writableEnded||response.destroyed)return;
-      response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(result));
+      json(response,result);
       return;
     }
     const path = assets.get(request.url) ||
@@ -281,9 +282,9 @@ const server=createServer(async (request, response) => {
   } catch (error) {
     if(response.destroyed||response.writableEnded)return;
     if(response.headersSent){response.destroy();return;}
-    response.writeHead(error.status||400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({
+    json(response,{
       error: error.message, retryable: error.retryable === true, ...(error.code && { code: error.code }),
-    }));
+    },error.status||400);
   }finally{if(dataRequest)activeDataRequests--;}
 }).listen(Number(process.env.PORT || 4173), '127.0.0.1', function () {
   console.log('教材精读 · http://127.0.0.1:' + this.address().port);
