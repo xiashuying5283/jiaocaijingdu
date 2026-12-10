@@ -1,5 +1,15 @@
 import {snapshot,changes,applyChanges,reconcile,retainLatestBackups} from '../shared/state-patch.js';
 const active=job=>['queued','running'].includes(job.status);
+// Live task state can be newer than a saved book checkpoint, including while
+// reconnecting. A stale checkpoint must not finish or hide an active workflow.
+export function taskWorkflowProgress(job,fallback){
+ if(!job)return fallback;
+ const startedAt=job.startedAt||job.createdAt;
+ const progress={stage:0,...(startedAt&&{startedAt,phaseStartedAt:startedAt}),...job.progress};
+ progress.status=active(job)?'running':job.status==='cancelled'?'paused':['error','waiting'].includes(job.status)?'error':'complete';
+ if(job.status==='queued'||!active(job)||!progress.detail)progress.detail=job.detail||progress.detail||'';
+ return progress;
+}
 // Match both material and generation times before clearing old image-tail state.
 export function settleTerminalLectureProgress(book,jobs){
  const latest=new Map();for(const job of jobs)if(job.bookId===book.id&&job.kind==='explanation'){

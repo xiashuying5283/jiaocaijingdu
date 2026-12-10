@@ -528,16 +528,20 @@ function paintWorkflows() {
   const importBox=byId('import-workflow');
   const target=pendingImport?.target;
   if(target){
-    paintProgress(importBox,'书籍导入 · '+target.name,IMPORT_STEPS,target.importProgress,{retry:()=>void continueImport(target).catch(error=>status(error.message))});
+    const importJob=taskClient?.matching('import',{bookId:target.id})||taskClient?.matching('outline',{bookId:target.id});
+    const progress=backgroundModule?.taskWorkflowProgress(importJob,target.importProgress)||target.importProgress;
+    paintProgress(importBox,'书籍导入 · '+target.name,IMPORT_STEPS,progress,{retry:()=>void continueImport(target).catch(error=>status(error.message))});
   }else{importBox.hidden=true;importBox.replaceChildren();delete importBox.dataset.signature;}
   const chapter=book.chapters[chapterIndex];
   const lesson=chapter?.lessons[lessonIndex],language=book.explanationLanguage||'zh';
   const lectureJob=lesson&&explanationJobs.get(lesson)?.get(language);
   const reviewJob=currentReviewJob(lesson,language);
   const unit=currentReadingUnit(),unitState=readingUnitState(chapter,unit);
-  paintProgress(byId('knowledge-workflow'),'生成知识点'+(unit?' · '+unit.title:''),KNOWLEDGE_STEPS,unitState?.knowledgeProgress,{
+  const knowledgeJob=taskClient?.matching('knowledge',{bookId:book.id,chapterIndex,unitId:unit?.id});
+  const knowledgeProgress=backgroundModule?.taskWorkflowProgress(knowledgeJob,unitState?.knowledgeProgress)||unitState?.knowledgeProgress;
+  paintProgress(byId('knowledge-workflow'),'生成知识点'+(unit?' · '+unit.title:''),KNOWLEDGE_STEPS,knowledgeProgress,{
     retry:()=>void startChapterStudy(book,chapter,{resume:true}).catch(error=>status(error.message)),
-    stop:taskClient?.matching('knowledge',{bookId:book.id,chapterIndex,unitId:unit?.id})?()=>void taskClient.cancel(taskClient.matching('knowledge',{bookId:book.id,chapterIndex,unitId:unit?.id}).id):chapterTask&&chapterTask.chapter===chapter&&chapterTask.unitId===unit?.id?()=>{chapterTask.cancelled=true;chapterTask.abort.abort();}:undefined,
+    stop:knowledgeJob?()=>void taskClient.cancel(knowledgeJob.id).catch(error=>status(error.message)):chapterTask&&chapterTask.chapter===chapter&&chapterTask.unitId===unit?.id?()=>{chapterTask.cancelled=true;chapterTask.abort.abort();}:undefined,
   });
   if(!lesson){
     const jobs=[...(taskClient?.jobs.values()||[])].filter(job=>job.kind==='explanation'&&job.bookId===book.id&&job.chapterIndex===chapterIndex&&job.unitId===unit?.id&&job.language===language&&job.batchId);
@@ -562,6 +566,7 @@ function paintWorkflows() {
   paintBatchLectureControl();
 }
 function finishImport(target) {
+  if(taskClient?.matching('import',{bookId:target.id})||taskClient?.matching('outline',{bookId:target.id}))return;
   if(target.importProgress?.status!=='complete'||pendingImport?.target!==target)return;
   const researchProjectId=target.researchImport?.projectId;
   if(researchProjectId){delete target.researchImport;void save(target).catch(error=>notify(error.message));}
@@ -1173,20 +1178,11 @@ async function generateUnitLectures(target,chapter,unit){
     notify(result.tasks.length?'已加入 '+result.tasks.length+' 篇讲解任务，跳过 '+result.skipped+' 篇已有讲解。可切换页面，任务在后台继续。':'当前语言的讲解均已生成。');
   }finally{lectureBatchStarts.delete(target.id);paintWorkflows();}
 }
-function receiveBackgroundTask(job){
-  if(job.kind==='research'){researchWorkspace?.receive(job);paintAIAvailability();return;}
-  const target=books.find(item=>item.id===job.bookId);if(!target)return;
-  if(job.kind==='review'){paintWorkflows();return;}
-  if(job.kind==='exercise-grade'){paintAIAvailability();if(book===target)refreshLesson(target,target.chapters[job.chapterIndex],target.chapters[job.chapterIndex]?.lessons[job.lessonIndex],{duringGeneration:true});return;}
-  if(['assessment','assessment-grade','graph'].includes(job.kind)){graphWorkspace?.refresh();paintAIAvailability();return;}
+function applyBackgroundTaskProgress(target,job){
+  if(!['import','outline','knowledge','explanation','figures'].includes(job.kind))return;
   const active=['queued','running'].includes(job.status);
   bookSync.ephemeral(target,item=>{
-    const progress=job.progress?{...job.progress}:flowState(0);
-    if(active){progress.status='running';if(job.status==='queued')progress.detail='已加入任务队列';}
-    else if(job.status==='cancelled')progress.status='paused';
-    else if(job.status==='error'||job.status==='waiting')progress.status='error';
-    else progress.status='complete';
-    if(!active)progress.detail=job.detail;
+    const progress=backgroundModule.taskWorkflowProgress(job);
     if(job.kind==='import'||job.kind==='outline'){item.importProgress=progress;return;}
     const chapter=item.chapters[job.chapterIndex];if(!chapter)return;
     if(job.kind==='knowledge'){
@@ -1204,6 +1200,15 @@ function receiveBackgroundTask(job){
       lesson.figurePending||={};if(active)lesson.figurePending[job.language]=true;else delete lesson.figurePending[job.language];
     }
   });
+}
+function receiveBackgroundTask(job){
+  if(job.kind==='research'){researchWorkspace?.receive(job);paintAIAvailability();return;}
+  const target=books.find(item=>item.id===job.bookId);if(!target)return;
+  if(job.kind==='review'){paintWorkflows();return;}
+  if(job.kind==='exercise-grade'){paintAIAvailability();if(book===target)refreshLesson(target,target.chapters[job.chapterIndex],target.chapters[job.chapterIndex]?.lessons[job.lessonIndex],{duringGeneration:true});return;}
+  if(['assessment','assessment-grade','graph'].includes(job.kind)){graphWorkspace?.refresh();paintAIAvailability();return;}
+  const active=['queued','running'].includes(job.status);
+  applyBackgroundTaskProgress(target,job);
   if(job.kind==='import'||job.kind==='outline'){
     if(active&&!pendingImport)pendingImport={target,taskId:job.id};
     if(pendingImport?.target===target)pendingImport.taskId=job.id;
@@ -1236,6 +1241,9 @@ async function refreshBackgroundResult(job,{jobs=[job]}={}){
   if(job.kind==='research'){if(researchWorkspace)await researchWorkspace.refreshProject(job.projectId);paintAIAvailability();for(const result of jobs)if(result.status==='error')notify(result.error||result.detail);return;}
   const target=books.find(item=>item.id===job.bookId);if(!target)return;
   await bookSync.refresh(target);
+  // A book response may predate another task's latest SSE event. Restore all
+  // live workflows before rendering, not just jobs that triggered this fetch.
+  for(const current of taskClient.jobs.values())if(current.bookId===target.id&&['queued','running'].includes(current.status))applyBackgroundTaskProgress(target,current);
   settleBackgroundProgress(target);
   let showGraph=false,showReader=false;
   for(const result of jobs){
