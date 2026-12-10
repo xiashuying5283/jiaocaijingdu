@@ -27,6 +27,67 @@ test('background refresh retains unsaved notes and learns new lectures without c
  try{await sync.refresh(book);assert.equal(book.chapters[0].lessons[0].notes.length,2);assert.equal(book.chapters[0].lessons[0].text,'新讲解');assert.equal(sync.base.get(book.id).chapters[0].lessons[0].notes.length,1);}finally{globalThis.fetch=original;}
 });
 
+test('website reader loads revalidate cached content and preserve omitted PDF evidence when saving',async t=>{
+ const original=globalThis.fetch;t.after(()=>globalThis.fetch=original);
+ const remote=full();remote.pdfTextOrigins={1:{runs:['后台原文证据']}};remote.pdfTextCache={outline:[{title:'第一章',page:1}],pages:{1:'compressed-pdf-evidence'}};
+ const reader=()=>{const value=snapshot(remote);delete value.pdfTextOrigins;delete value.pdfTextCache.pages;return value;};
+ const book=summary(remote),sync=new BookSync({reader:true}),reads=[];sync.register(book,null,{view:'summary'});
+ globalThis.fetch=async(url,options)=>{
+  if(options.method){assert.equal(options.method,'PATCH');const patches=JSON.parse(options.body).patches;assert(!patches.some(p=>['pdfTextOrigins','pdfTextCache'].includes(p.path[0])));applyChanges(remote,patches);return json({ok:true});}
+  reads.push(url);assert.equal(options.cache,'no-cache');return json(url.endsWith('?view=reader')?reader():remote);
+ };
+ await Promise.all([sync.load(book),sync.load(book)]);assert.deepEqual(reads,['/api/library/b?view=reader']);assert(sync.isReadable(book));assert(!sync.isFull(book));
+ assert.equal(book.pdfTextOrigins,undefined);assert.equal(book.pdfTextCache.pages,undefined);assert.deepEqual(book.pdfTextCache.outline,remote.pdfTextCache.outline);
+ book.chapters[0].lessons[0].notes[0].body='新批注';await sync.save(book);
+ assert.equal(remote.chapters[0].lessons[0].notes[0].body,'新批注');assert.equal(remote.pdfTextCache.pages[1],'compressed-pdf-evidence');assert(remote.pdfTextOrigins[1]);
+ remote.chapters[0].lessons[0].text='后台已更新的讲解';await sync.refresh(book);assert.equal(book.chapters[0].lessons[0].text,'后台已更新的讲解');assert.equal(sync.projections.get(book.id),'reader');assert.equal(reads.at(-1),'/api/library/b?view=reader');
+ await sync.load(book,{full:true});assert(sync.isFull(book));assert.equal(book.pdfTextCache.pages[1],'compressed-pdf-evidence');assert.equal(reads.at(-1),'/api/library/b');
+});
+
+test('reader projection cannot replace a parent of omitted evidence before full hydration',async t=>{
+ const original=globalThis.fetch;t.after(()=>globalThis.fetch=original);let requests=0;
+ globalThis.fetch=async()=>{requests++;return json({ok:true});};
+ for(const field of ['pdfTextCache','pdfTextOrigins']){
+  const book=full(),sync=new BookSync({reader:true});book.pdfTextCache={outline:[]};sync.register(book,null,{view:'reader'});
+  if(field==='pdfTextCache')delete book.pdfTextCache;else book.pdfTextOrigins={1:{runs:[]}};
+  await assert.rejects(sync.save(book),/完整教材/);
+ }
+ assert.equal(requests,0,'partial client state must not overwrite backend-only evidence');
+});
+
+test('an old reader without a PDF cache can save a new outline without loading hidden evidence',async t=>{
+ const original=globalThis.fetch;t.after(()=>globalThis.fetch=original);const remote=full(),book=snapshot(remote),sync=new BookSync({reader:true});sync.register(book,null,{view:'reader'});
+ globalThis.fetch=async(url,options)=>{assert.equal(options.method,'PATCH');applyChanges(remote,JSON.parse(options.body).patches);return json({ok:true});};
+ book.pdfTextCache={outline:[{title:'第一章',page:1}]};await sync.save(book);assert.deepEqual(remote.pdfTextCache,book.pdfTextCache);
+ const unsafe=full(),partial=new BookSync({reader:true});partial.register(unsafe,null,{view:'reader'});unsafe.pdfTextCache={pages:{1:'unloaded-evidence'}};await assert.rejects(partial.save(unsafe),/完整教材/);
+});
+
+test('late summary and learning refreshes cannot downgrade newly opened reading material',async t=>{
+ const original=globalThis.fetch;t.after(()=>globalThis.fetch=original);
+ for(const view of ['summary','learning']){
+  const remote=full(),book=summary(remote),sync=new BookSync({reader:true});sync.register(book,null,{view});let release,start;const started=new Promise(resolve=>start=resolve);
+  globalThis.fetch=async url=>{if(url==='/api/library?view=summary'){start();await new Promise(resolve=>release=resolve);return json({books:[summary(remote)]});}return json(remote);};
+  const refreshing=sync.refresh(book);await started;await sync.load(book);release();await refreshing;
+  assert(sync.isReadable(book));assert.equal(sync.projections.get(book.id),'reader');assert.equal(book.chapters[0].lessons[0].text,'讲解');
+ }
+});
+
+test('a late reader response cannot downgrade an explicitly loaded full book',async t=>{
+ const original=globalThis.fetch;t.after(()=>globalThis.fetch=original);const remote=full();remote.pdfTextCache={outline:[],pages:{1:'evidence'}};
+ const book=summary(remote),sync=new BookSync({reader:true});sync.register(book,null,{view:'summary'});let release,start;const started=new Promise(resolve=>start=resolve);
+ globalThis.fetch=async url=>{if(url.includes('view=reader')){start();await new Promise(resolve=>release=resolve);return json(full());}return json(remote);};
+ const reader=sync.load(book);await started;await sync.load(book,{full:true});release();await reader;
+ assert(sync.isFull(book));assert.equal(book.pdfTextCache.pages[1],'evidence');
+});
+
+test('an in-flight reader refresh cannot discard a later full hydration',async t=>{
+ const original=globalThis.fetch;t.after(()=>globalThis.fetch=original);const remote=full();remote.pdfTextCache={outline:[],pages:{1:'evidence'}};
+ const book=full(),sync=new BookSync({reader:true});sync.register(book,null,{view:'reader'});let release,start;const started=new Promise(resolve=>start=resolve);
+ globalThis.fetch=async url=>{if(url.includes('view=reader')){start();await new Promise(resolve=>release=resolve);return json(full());}return json(remote);};
+ const refreshing=sync.refresh(book);await started;await sync.load(book,{full:true});release();await refreshing;
+ assert(sync.isFull(book));assert.equal(book.pdfTextCache.pages[1],'evidence');
+});
+
 test('older book checkpoints cannot hide live import or knowledge progress between task events',async t=>{
  const original=globalThis.fetch;t.after(()=>globalThis.fetch=original);
  for(const kind of ['import','knowledge'])for(const checkpoint of [undefined,{status:'complete',stage:2}]){

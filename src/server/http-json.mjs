@@ -37,7 +37,7 @@ function* chunks(text){
 export function sendJson(request,response,value,status=200){
  if(response.destroyed||response.writableEnded)return response;
  response.setHeader('Content-Type','application/json; charset=utf-8');
- response.setHeader('Cache-Control','no-store');
+ if(!response.getHeader('Cache-Control'))response.setHeader('Cache-Control','no-store');
  varyEncoding(response);
  if(status===204||status===304){response.removeHeader('Content-Length');response.writeHead(status);return response.end();}
  const body=JSON.stringify(value)??'null',length=Buffer.byteLength(body);
@@ -48,9 +48,15 @@ export function sendJson(request,response,value,status=200){
  return response;
 }
 
-export async function sendBookJson(request,response,readBook){
+export async function sendBookJson(request,response,readBook,{conditional=false}={}){
  const started=performance.now(),book=await readBook();
  if(response.destroyed||response.writableEnded)return response;
  response.setHeader('Server-Timing','book-read;dur='+Math.max(0,performance.now()-started).toFixed(1));
+ if(conditional){
+  response.setHeader('ETag',book.etag);response.setHeader('Cache-Control','private, no-cache');
+  const values=String(response.getHeader('Vary')||'').split(',').map(value=>value.trim()).filter(Boolean);
+  if(!values.some(value=>value==='*'||value.toLowerCase()==='cookie'))values.push('Cookie');response.setHeader('Vary',values.join(', '));
+  return sendJson(request,response,book.notModified?null:book.book,book.notModified?304:200);
+ }
  return sendJson(request,response,book);
 }

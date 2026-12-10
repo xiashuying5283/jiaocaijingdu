@@ -73,21 +73,23 @@ export async function loadBookLibrary({url=new URL('/api/library',location.href)
  }finally{worker.terminate();URL.revokeObjectURL(script);}
 }
 export class BookSync{
- constructor(){this.base=new Map();this.revisions=new Map();this.projections=new Map();this.stats=new Map();this.loading=new Map();this.removed=new Set();this.writes=Promise.resolve();}
+ constructor({reader=false}={}){this.readView=reader?'reader':'full';this.base=new Map();this.revisions=new Map();this.projections=new Map();this.stats=new Map();this.loading=new Map();this.removed=new Set();this.writes=Promise.resolve();}
  forget(id){this.removed.add(id);for(const map of [this.base,this.revisions,this.projections,this.stats])map.delete(id);}
  revision(id){return this.revisions.get(id)||0;}
  register(book,baseline,projection={view:'full'}){this.base.set(book.id,baseline&&typeof baseline==='object'?baseline:typeof baseline==='string'?JSON.parse(baseline):snapshot(book));this.projections.set(book.id,projection.view);if(projection.stats)this.stats.set(book.id,projection.stats);this.revisions.set(book.id,this.revision(book.id)+1);}
  isFull(book){return (this.projections.get(book.id)||'full')==='full';}
- async load(book,{learning=false}={}){
-  if(this.isFull(book)||learning&&this.projections.get(book.id)==='learning')return book;
-  const identity=book.id+':'+(learning?'learning':'full');if(this.loading.has(identity))return this.loading.get(identity);
+ isReadable(book){return this.isFull(book)||this.projections.get(book.id)==='reader';}
+ async load(book,{learning=false,full=false}={}){
+  if(this.isFull(book)||!full&&this.isReadable(book)||learning&&this.projections.get(book.id)==='learning')return book;
+  const view=learning?'learning':full?'full':this.readView;
+  const identity=book.id+':'+view;if(this.loading.has(identity))return this.loading.get(identity);
   const operation=(async()=>{await this.writes;const requestedBase=snapshot(this.base.get(book.id));
-   const response=await fetch('/api/library/'+encodeURIComponent(book.id)+(learning?'?view=learning':''),{cache:'no-store'});if(!response.ok)throw Error('无法读取教材内容，请重试。');
+   const response=await fetch('/api/library/'+encodeURIComponent(book.id)+(view==='full'?'':'?view='+view),{cache:learning?'no-store':'no-cache'});if(!response.ok)throw Error('无法读取教材内容，请重试。');
    const remote=await response.json();await this.writes;
-   if(learning&&this.isFull(book))return book;
+   if(learning&&this.isReadable(book)||view==='reader'&&this.isFull(book))return book;
    const before=this.base.get(book.id),edits=before?changes(before,snapshot(book)):[],merged=learning?mergeLearning(snapshot(before),remote):snapshot(remote);
    if(!learning)applyChanges(merged,changes(requestedBase,before),{conflicts:'skip'});
-   const baseline=snapshot(merged);applyChanges(merged,edits,{conflicts:'skip'});reconcile(book,merged);this.register(book,baseline,{view:learning?'learning':'full'});return book;
+   const baseline=snapshot(merged);applyChanges(merged,edits,{conflicts:'skip'});reconcile(book,merged);this.register(book,baseline,{view});return book;
   })();this.loading.set(identity,operation);try{return await operation;}finally{this.loading.delete(identity);}
  }
  save(book){
@@ -95,24 +97,27 @@ export class BookSync{
    if(this.removed.has(book.id))throw Object.assign(Error('教材已永久删除。'),{code:'BOOK_PURGED'});
    retainLatestBackups(book);const next=snapshot(book),before=this.base.get(book.id),patches=before?changes(before,next):null;
    if(patches&&!patches.length)return;
-   if(!this.isFull(book)&&(!patches||patches.some(p=>p.path[0]==='chapters'&&p.path.length<5)))throw Error('请先打开教材再修改目录，书架摘要不能覆盖正文。');
+   if(!this.isReadable(book)&&(!patches||patches.some(p=>p.path[0]==='chapters'&&p.path.length<5)))throw Error('请先打开教材再修改目录，书架摘要不能覆盖正文。');
+   // The reader includes every editable chapter/backup, but not PDF evidence.
+   // Replacing an ancestor of omitted data requires an explicit full load.
+   if(this.projections.get(book.id)==='reader'&&patches?.some(p=>p.path[0]==='pdfTextOrigins'||p.path[0]==='pdfTextCache'&&(p.path[1]==='pages'||p.path.length===1&&(!p.missing||Object.hasOwn(p.value||{},'pages')))))throw Error('请先加载完整教材，再修改 PDF 原文缓存。');
    const response=await fetch('/api/library',{method:patches?'PATCH':'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(patches?{id:book.id,patches}:next)});
    if(!response.ok){const result=await response.json();throw Object.assign(Error(result.error||'教材保存失败。'),{code:result.code});}this.base.set(book.id,next);this.revisions.set(book.id,this.revision(book.id)+1);
   });this.writes=operation.catch(()=>{});return operation;
  }
  async refresh(book){
-  if(!this.isFull(book)){
+  if(!this.isReadable(book)){
    await this.writes;const requestedBase=snapshot(this.base.get(book.id)),wasLearning=this.projections.get(book.id)==='learning';
    const response=await fetch('/api/library?view=summary',{cache:'no-store'});if(!response.ok)throw Error('无法同步书架。');
    const library=await response.json(),remote=library.books.find(item=>item.id===book.id);if(!remote)return book;
    if(wasLearning){const response=await fetch('/api/library/'+encodeURIComponent(book.id)+'?view=learning',{cache:'no-store'});if(!response.ok)throw Error('无法同步学习记录。');mergeLearning(remote,await response.json());}
-   await this.writes;const before=this.base.get(book.id),merged=snapshot(remote);applyChanges(merged,changes(requestedBase,before),{conflicts:'skip'});const baseline=snapshot(merged);applyChanges(merged,changes(before,snapshot(book)),{conflicts:'skip'});
+   await this.writes;if(this.isReadable(book)||!wasLearning&&this.projections.get(book.id)==='learning')return book;const before=this.base.get(book.id),merged=snapshot(remote);applyChanges(merged,changes(requestedBase,before),{conflicts:'skip'});const baseline=snapshot(merged);applyChanges(merged,changes(before,snapshot(book)),{conflicts:'skip'});
    reconcile(book,merged);this.register(book,baseline,{view:wasLearning?'learning':'summary',stats:library.stats?.[book.id]});return book;
   }
-  await this.writes;const requestedBase=snapshot(this.base.get(book.id)),response=await fetch('/api/library/'+encodeURIComponent(book.id),{cache:'no-store'});if(!response.ok)throw Error('无法同步后台结果。');
-  const remote=await response.json();await this.writes;const before=this.base.get(book.id),merged=snapshot(remote);
+  await this.writes;const requestedBase=snapshot(this.base.get(book.id)),view=this.projections.get(book.id)||'full',response=await fetch('/api/library/'+encodeURIComponent(book.id)+(view==='reader'?'?view=reader':''),{cache:'no-cache'});if(!response.ok)throw Error('无法同步后台结果。');
+  const remote=await response.json();await this.writes;if(view==='reader'&&this.isFull(book))return book;const before=this.base.get(book.id),merged=snapshot(remote);
   applyChanges(merged,changes(requestedBase,before),{conflicts:'skip'});const baseline=snapshot(merged);applyChanges(merged,changes(before,snapshot(book)),{conflicts:'skip'});
-  reconcile(book,merged);this.register(book,baseline);return book;
+  reconcile(book,merged);this.register(book,baseline,{view});return book;
  }
  ephemeral(book,update){update(book);const base=this.base.get(book.id);if(base)update(base);}
 }

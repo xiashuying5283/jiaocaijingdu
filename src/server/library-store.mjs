@@ -10,6 +10,7 @@ const purged=()=>Object.assign(Error('教材已永久删除，无法恢复。'),
 const keyOf=path=>JSON.stringify(path);
 const objectFields=new Set(['chapters','lessons']);
 const chunkFields=new Set(['units','sourceUnits']);
+const matchesETag=(header,etag)=>typeof header==='string'&&header.split(',').some(value=>value.trim()==='*'||value.trim().replace(/^W\//,'')===etag.replace(/^W\//,''));
 const shelfFields=['id','name','author','publisher','category','tags','favorite','deletedAt','lastRead','readingPosition','cover','coverCheckedVersion','sourceFilename','sourceType','importUploadPending','importContentReady','importProgress','researchImport','structureVersion','explanationLanguage','sectionDirectoryVersion'];
 
 // The database only contains opaque IDs and authenticated ciphertext. Small
@@ -128,6 +129,30 @@ export class LibraryStore{
  pendingPurges(){return this.db.prepare("SELECT name,value FROM metadata WHERE name LIKE 'purged:%' AND value<>'done'").all().map(({name,value})=>this.decode(name.slice(7),'purge-cleanup',Buffer.from(value,'base64')));}
  completePurge(id){this.db.prepare('UPDATE metadata SET value=? WHERE name=?').run('done','purged:'+this.token(id));}
  get(id){return this.read(id,this.row(id).tree);}
+ clientRead(id,{view='full',ifNoneMatch}={}){
+  if(!['full','reader'].includes(view))throw Error('教材读取视图无效。');
+  // A read transaction gives the manifest and its records one SQLite snapshot.
+  // A cache hit only reads the revision, without decrypting the manifest or OCR.
+  this.db.exec('BEGIN');
+  try{
+   const token=this.token(id),row=this.db.prepare('SELECT revision FROM books WHERE id=?').get(token);
+   if(!row)throw this.isPurged(id)?purged():missing();
+   const signature=createHmac('sha256',this.key).update(JSON.stringify(['book-http-v1',view,token,row.revision])).digest('base64url');
+   const etag='W/"book-'+view+'-v1-'+signature+'"';
+   let result={etag,notModified:true};
+   if(!matchesETag(ifNoneMatch,etag)){
+    const {tree}=this.row(id),cache=new Map();
+    const book=view==='full'?this.read(id,tree,cache):Object.fromEntries(tree.entries.filter(([name])=>name!=='pdfTextOrigins').map(([name,node])=>{
+     if(name!=='pdfTextCache')return [name,this.read(id,node,cache)];
+     if(node.t==='o')return [name,Object.fromEntries(node.entries.filter(([key])=>key!=='pages').map(([key,value])=>[key,this.read(id,value,cache)]))];
+     // Older/nonstandard records may store this object as one encrypted value.
+     const value=this.read(id,node,cache);if(value&&typeof value==='object'&&!Array.isArray(value))delete value.pages;return [name,value];
+    }));
+    result={etag,notModified:false,book};
+   }
+   this.db.exec('COMMIT');return result;
+  }catch(error){this.db.exec('ROLLBACK');throw error;}
+ }
  list(){return this.db.prepare('SELECT id,summary FROM books ORDER BY rowid').all().map(row=>{
   // The summary AAD uses the opaque database ID so listing needs no plaintext
   // index of user book IDs. The decoded summary carries the real ID.

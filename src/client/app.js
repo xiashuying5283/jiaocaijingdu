@@ -196,7 +196,7 @@ function storage(mode, operation) {
 
 const initialBackground=await initialBackgroundRequest;
 const backgroundModule=initialBackground?.version===1?await import('/background-client.js'):null;
-const bookSync=backgroundModule?new backgroundModule.BookSync():null;
+const bookSync=backgroundModule?new backgroundModule.BookSync({reader:window.TEXTBOOK_HOSTED===true}):null;
 let readerPdfCache=backgroundModule?.PdfDocumentCache?new backgroundModule.PdfDocumentCache():null,previewRenderTask;
 const sourcePreviewImages=new Map();
 let taskClient;
@@ -278,6 +278,7 @@ async function showSourcePage(pageNumber) {
     input.onchange = () => run(async () => {
       const selected = input.files[0];
       if (!selected) return;
+      if(bookSync&&!bookSync.isFull(target))await bookSync.load(target,{full:true});
       await sourceStorage(target.id, selected);
       delete target.pdfTextCache;
       await save(target);
@@ -380,7 +381,7 @@ async function renderSourcePage(file, pageNumber,{bookId}={}) {
 const books = await loadDiskLibrary();
 const normalizedBooks=new WeakSet();
 function normalizeBookRuntime(item){
-  if(normalizedBooks.has(item)||bookSync&&!bookSync.isFull(item))return;
+  if(normalizedBooks.has(item)||bookSync&&!bookSync.isReadable(item))return;
   normalizedBooks.add(item);
   if(item.importProgress?.status==='running'&&!initiallyActiveBooks.has(item.id))item.importProgress.status='paused';
   for (const chapter of item.chapters) {
@@ -710,7 +711,7 @@ document.addEventListener('keydown', event => {
   shelfMenu.parentElement.querySelector('.book-card').focus();
 });
 const shelfProgress = item => {
-  if(bookSync&&!bookSync.isFull(item)){const stats=bookSync.stats.get(item.id);return stats?.total?stats.complete/stats.total:0;}
+  if(bookSync&&!bookSync.isReadable(item)){const stats=bookSync.stats.get(item.id);return stats?.total?stats.complete/stats.total:0;}
   const points = item.chapters.flatMap(chapter => chapter.lessons);
   return points.length ? points.filter(point => point.text || Object.values(point.texts || {}).some(Boolean)).length / points.length : 0;
 };
@@ -747,7 +748,7 @@ async function showReaderGraph(){
   graphWorkspace||=new GraphAssessments({books:()=>books,readerBook:()=>book,selectedBookId:()=>book.id,save,revision:id=>bookSync?.revision?.(id),available:()=>initialBackground?.capabilities?.assessments===true&&!!taskClient,tasks:()=>taskClient?[...taskClient.jobs.values()]:[],
    refreshBook:target=>bookSync?bookSync.refresh(target):Promise.resolve(),
    submit:async(kind,target,input)=>{graphTaskStarts++;paintAIAvailability();try{return await submitBackground(kind,target,input);}finally{graphTaskStarts--;paintAIAvailability();}},
-   cancel:id=>taskClient.cancel(id),retry:id=>taskClient.retry(id,key),onError:error=>notify(error.message),loadBook:loadFullBook,isBookLoaded:target=>!bookSync||bookSync.isFull(target),
+   cancel:id=>taskClient.cancel(id),retry:id=>taskClient.retry(id,key),onError:error=>notify(error.message),loadBook:loadFullBook,isBookLoaded:target=>!bookSync||bookSync.isReadable(target),
    openLesson:async(target,ci,li)=>{await graphWorkspace.flushDrafts();dialog.close();await openShelfBook(target);if(book===target)selectLesson(ci,li);}
   });
   if(graphWorkspace.state.bookId!==target.id)graphWorkspace.setBook(target.id);
@@ -758,7 +759,7 @@ async function showReaderGraph(){
 let navigationLoad=0,studyRecordsLoad;
 async function loadStudyRecords(){
  if(!bookSync||studyRecordsLoad||!['home','preferences'].includes(view))return;
- const unloaded=books.filter(item=>item.id!=='demo'&&!item.deletedAt&&!bookSync.isFull(item)&&bookSync.projections.get(item.id)!=='learning');if(!unloaded.length)return;
+ const unloaded=books.filter(item=>item.id!=='demo'&&!item.deletedAt&&!bookSync.isReadable(item)&&bookSync.projections.get(item.id)!=='learning');if(!unloaded.length)return;
  studyRecordsLoad=Promise.all(unloaded.map(item=>bookSync.load(item,{learning:true})));
  try{await studyRecordsLoad;if(view==='home')renderHome();if(view==='preferences')renderSettingsSummary();}
  catch(error){notify(error.message);}finally{studyRecordsLoad=null;}
@@ -769,7 +770,7 @@ function showView(next,{deferReader=false,researchProjectId}={}) {
   if(view==='research'&&next!=='research')void researchWorkspace?.flushDrafts().catch(error=>notify(error.message));
   const request=++navigationLoad;
   if(message===BOOK_LOADING_STATUS)status('');
-  if(next==='reader'&&book!==emptyBook&&bookSync&&!bookSync.isFull(book)){
+  if(next==='reader'&&book!==emptyBook&&bookSync&&!bookSync.isReadable(book)){
     const target=book;status(BOOK_LOADING_STATUS);
     const clear=()=>{if(request===navigationLoad&&message===BOOK_LOADING_STATUS)status('');};
     return loadFullBook(target).then(()=>{if(request!==navigationLoad||book!==target)return;clear();readerNeedsRender=true;showView(next,{deferReader});if(!deferReader)void ensureSectionDirectory(target);}).catch(error=>{clear();if(request===navigationLoad)notify(error.message);});
@@ -935,7 +936,7 @@ function renderShelf() {
     if (!showDeleted && (!filters[shelfState](item) || shelfTag && !item.tags?.includes(shelfTag))) continue;
     if (![item.name,item.author,item.category,...item.tags || []].some(value => value?.toLowerCase().includes(query))) continue;
     const lessons = item.chapters.flatMap(chapter => chapter.lessons);
-    const complete = bookSync&&!bookSync.isFull(item)?bookSync.stats.get(item.id)?.complete||0:lessons.filter(lesson => lesson.text || Object.values(lesson.texts || {}).some(Boolean)).length;
+    const complete = bookSync&&!bookSync.isReadable(item)?bookSync.stats.get(item.id)?.complete||0:lessons.filter(lesson => lesson.text || Object.values(lesson.texts || {}).some(Boolean)).length;
     const card = document.createElement('button');
     card.className = 'book-card';
     card.dataset.bookId=item.id;
@@ -1775,7 +1776,7 @@ async function keepSectionDirectory(target,pdf){
   if(changed&&book===target)render();return changed;
 }
 async function ensureSectionDirectory(target){
-  if(bookSync&&!bookSync.isFull(target))return;
+  if(bookSync&&!bookSync.isReadable(target))return;
   if(backgroundBusy(target))return;
   if(target===emptyBook||target.sectionDirectoryVersion===SECTION_DIRECTORY_VERSION||busy||chapterTask||pendingImport||outlining)return;
   if(target.chapters.filter(chapter=>!chapter.skipped&&!excludedChapter(chapter)).every(chapter=>chapter.unitTitle||/^第\s*\d+\s*[课課]/.test(chapter.title)))return;
@@ -1793,7 +1794,7 @@ async function ensureSectionDirectory(target){
 }
 
 async function makeOutline(target = book,{rebuild=false,restart=false}={}) {
-  if(bookSync&&!bookSync.isFull(target))await loadFullBook(target);
+  if(bookSync&&!bookSync.isReadable(target))await loadFullBook(target);
   if(rebuild){
     if(target===emptyBook||target.id==='demo'||target.deletedAt)return;
     if(taskClient&&initialBackground?.capabilities?.outlineRestart!==true)throw new Error('后台尚未加载重新整理章节功能，请重启后台并刷新页面。');
@@ -2443,7 +2444,7 @@ function renderReadingDirectory(){
 function render() {
   resetStreamRendering();
   readerNeedsRender=true;
-  if(view==='reader'&&bookSync&&!bookSync.isFull(book)){void showView('reader');return;}
+  if(view==='reader'&&bookSync&&!bookSync.isReadable(book)){void showView('reader');return;}
   // A background result must never typeset a hidden reader or rebuild another
   // page. The next visit to the reader renders the latest saved state once.
   if(view!=='reader'){
@@ -2846,7 +2847,7 @@ function paintAnnotationHighlights(){
  if(CSS.highlights&&window.Highlight)for(const [name,ranges]of Object.entries(colors)){if(ranges.length)CSS.highlights.set('reader-'+name,new Highlight(...ranges));else CSS.highlights.delete('reader-'+name);}
 }
 function renderReaderAnnotations(){
- if((!bookSync||bookSync.isFull(book))&&migrateLegacyNotes(book))void save(book).catch(error=>notify('旧笔记已保留，批注合并尚未保存：'+error.message));
+ if((!bookSync||bookSync.isReadable(book))&&migrateLegacyNotes(book))void save(book).catch(error=>notify('旧笔记已保留，批注合并尚未保存：'+error.message));
  paintAnnotationHighlights();
  const lesson=currentAnnotationLesson(),language=book.explanationLanguage||'zh',count=(lesson?.annotations||[]).filter(annotation=>!annotation.deletedAt&&(annotation.language||'zh')===language).length;
  byId('annotation-count').textContent=count?' '+count:'';
@@ -3482,7 +3483,7 @@ function renderSettingsSummary(){
   byId('settings-goal-description').textContent='近七天已学习 · 每天约 '+Math.round(goal*60/7)+' 分钟';
   byId('settings-goal-progress').max=goal;byId('settings-goal-progress').value=Math.min(hours,goal);
   const active=books.filter(item=>item.id!=='demo'&&!item.deletedAt);
-  const completed=active.reduce((sum,item)=>sum+(bookSync&&!bookSync.isFull(item)?bookSync.stats.get(item.id)?.complete||0:item.chapters.flatMap(chapter=>chapter.lessons).filter(point=>point.text||Object.values(point.texts||{}).some(Boolean)).length),0);
+  const completed=active.reduce((sum,item)=>sum+(bookSync&&!bookSync.isReadable(item)?bookSync.stats.get(item.id)?.complete||0:item.chapters.flatMap(chapter=>chapter.lessons).filter(point=>point.text||Object.values(point.texts||{}).some(Boolean)).length),0);
   const figures=[['教材',active.length],['已生成详解',completed],['批注',recentAnnotationRecords().length],['回收站',books.filter(item=>item.id!=='demo'&&item.deletedAt).length]];
   byId('settings-library-stats').replaceChildren(...figures.map(([label,value])=>{const cell=document.createElement('div'),number=document.createElement('strong'),caption=document.createElement('span');number.textContent=value;caption.textContent=label;cell.append(number,caption);return cell;}));
 }

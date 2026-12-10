@@ -132,6 +132,7 @@ export async function listBookSummaries(){available();return store.list();}
 export async function getBookSummary(id){available();return store.getSummary(id);}
 export async function listBooks(){available();return store.list().map(({book})=>store.get(book.id));}
 export async function getBook(id){available();return store.get(id);}
+export async function getClientBook(id,options){available();return store.clientRead(id,options);}
 export async function getLearning(id){available();return store.learning(id);}
 export async function researchMaterial(id,chapterIndex=null){available();return store.researchMaterial(id,chapterIndex);}
 export async function listResearchProjects(){available();return store.researchList();}

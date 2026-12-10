@@ -66,6 +66,13 @@ test('HEAD and bodyless statuses end without a compressed body',async()=>{
  }
 });
 
+test('conditional single-book replies preserve private cache headers and return a bodyless timed 304',async()=>{
+ const response=new Response();
+ await sendBookJson(request(),response,async()=>({etag:'W/"private-book-reader-v1"',notModified:true}),{conditional:true});await finished(response);
+ assert.equal(response.statusCode,304);assert.equal(response.bytes().length,0);assert.equal(response.getHeader('cache-control'),'private, no-cache');assert.equal(response.getHeader('etag'),'W/"private-book-reader-v1"');
+ assert.match(response.getHeader('server-timing'),/^book-read;dur=\d+\.\d$/);assert.match(response.getHeader('vary'),/Cookie/);assert.match(response.getHeader('vary'),/Accept-Encoding/);assert.equal(response.getHeader('content-encoding'),undefined);
+});
+
 test('a client disconnect tears down the gzip pipeline without an unhandled rejection',async()=>{
  const response=new Response({slow:true});
  const done=finished(response).catch(error=>error);

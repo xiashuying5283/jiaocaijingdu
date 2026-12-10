@@ -203,11 +203,14 @@ const server=createServer(async (request, response) => {
     }
     if(request.url==='/api/trash/empty'&&request.method==='POST'){await bodyJson(request,1000);json(response,await trash.empty());return;}
     const bookPath=request.url.match(/^\/api\/library\/([^/?]+)$/);
+    const readerPath=request.url.match(/^\/api\/library\/([^/?]+)\?view=reader$/);
     if(bookPath&&request.method==='DELETE'){
       const input=await bodyJson(request,1000);if(!Number.isFinite(input.deletedAt)||input.deletedAt<=0)throw Error('回收站状态无效，请刷新后重试。');
       json(response,await trash.remove(decodeURIComponent(bookPath[1]),input.deletedAt));return;
     }
-    if(bookPath&&request.method==='GET'){await sendBookJson(request,response,()=>library.getBook(decodeURIComponent(bookPath[1])));return;}
+    if((bookPath||readerPath)&&request.method==='GET'){
+      await sendBookJson(request,response,()=>library.getClientBook(decodeURIComponent((bookPath||readerPath)[1]),{view:readerPath?'reader':'full',ifNoneMatch:request.headers['if-none-match']}),{conditional:true});return;
+    }
     if(request.url==='/api/library?view=summary'&&request.method==='GET'){
       const summaries=await library.listBookSummaries();json(response,{view:'summary',books:summaries.map(item=>item.book),stats:Object.fromEntries(summaries.map(item=>[item.book.id,item.stats])),directory:library.dataDirectory});return;
     }
