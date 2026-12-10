@@ -771,6 +771,7 @@ function showView(next,{deferReader=false,researchProjectId}={}) {
   }
   if (next === 'reader' && book === emptyBook) next = 'shelf';
   if (next === 'importing' && !pendingImport) next = 'shelf';
+  if(view==='preferences'&&next!=='preferences')for(const section of byId('preferences').querySelectorAll('[data-settings]:not([hidden])'))section.dispatchEvent(new Event('settings:hide'));
   view = next;
   localStorage.setItem('reader-view', next);
   byId('shelf').hidden = view !== 'shelf';
@@ -782,6 +783,7 @@ function showView(next,{deferReader=false,researchProjectId}={}) {
   byId('recent-title').textContent = book.id === 'demo' ? '导入教材，开始学习。' : book.name;
   byId('continue-reading').textContent = book === emptyBook ? '导入教材' : '继续阅读';
   if (view === 'home') renderHome();
+  if(view==='preferences')for(const section of byId('preferences').querySelectorAll('[data-settings]:not([hidden])'))section.dispatchEvent(new Event('settings:show'));
   if(['home','preferences'].includes(view))void loadStudyRecords();
   if (view === 'research')void showResearch(researchProjectId);
   document.body.dataset.view = next;
@@ -3522,9 +3524,13 @@ byId('copy-diagnostics').onclick=async()=>{
   label.textContent='已复制版本、任务状态和耗时，不含教材正文与密钥。';
  }catch{label.textContent='复制失败，请检查浏览器剪贴板权限。';}
 };
-const settingsSections = {通用设置:['general','reading'], 'AI 与讲解':['ai','import'], 学习偏好:['study'], 数据与关于:['storage','about']};
+const settingsSections = {通用设置:['general','reading'], 'AI 与讲解':['ai','import'], 学习偏好:['study'], ...(window.TEXTBOOK_HOSTED?{'账号与安全':['account']}:{}), 数据与关于:['storage','about']};
 workspaceTabs('settings-tabs', Object.keys(settingsSections), label => {
-  for (const section of document.querySelectorAll('[data-settings]')) section.hidden = !settingsSections[label].includes(section.dataset.settings);
+  document.querySelector('.settings-saved').hidden=settingsSections[label].includes('account');
+  for (const section of document.querySelectorAll('[data-settings]')) {
+    section.hidden = !settingsSections[label].includes(section.dataset.settings);
+    section.dispatchEvent(new Event(section.hidden?'settings:hide':'settings:show'));
+  }
   renderSettingsSummary();
 });
 function applyWorkspacePrefs() {
